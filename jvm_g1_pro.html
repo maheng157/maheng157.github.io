@@ -1,0 +1,1384 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>JVM 内存模型与 G1 垃圾回收器 · 极客仪表盘复习指南 Pro</title>
+  <style>
+    /* =========================================================================
+       1. 设计系统与主题变量（默认：深空暗黑赛博风 / 可切换：清爽浅色模式）
+       ========================================================================= */
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Monaco, Consolas, monospace;
+      --radius-sm: 8px;
+      --radius-md: 14px;
+      --radius-lg: 20px;
+      --header-h: 64px;
+
+      /* Region 角色色 */
+      --reg-eden: #10b981;
+      --reg-surv: #0ea5e9;
+      --reg-old: #f59e0b;
+      --reg-hum: #f43f5e;
+      --reg-free-bg: rgba(148, 163, 184, 0.12);
+      --reg-free-bd: rgba(148, 163, 184, 0.25);
+    }
+
+    html[data-theme="dark"] {
+      --bg-page: #0b1120;
+      --grid-line: rgba(56, 189, 248, 0.055);
+      --bg-glass: rgba(15, 23, 42, 0.72);
+      --bg-glass-strong: rgba(15, 23, 42, 0.88);
+      --bg-subtle: rgba(30, 41, 59, 0.55);
+      --bg-code: #020617;
+      --text-primary: #f8fafc;
+      --text-secondary: #cbd5e1;
+      --text-muted: #94a3b8;
+      --border: rgba(148, 163, 184, 0.16);
+      --border-glow: rgba(56, 189, 248, 0.45);
+      --accent-1: #38bdf8;
+      --accent-2: #818cf8;
+      --accent-3: #2dd4bf;
+      --accent-soft: rgba(56, 189, 248, 0.12);
+      --purple-soft: rgba(129, 140, 248, 0.14);
+      --danger: #fb7185;
+      --danger-soft: rgba(244, 63, 94, 0.14);
+      --warning: #fbbf24;
+      --warning-soft: rgba(245, 158, 11, 0.14);
+      --success: #34d399;
+      --success-soft: rgba(16, 185, 129, 0.14);
+      --shadow-card: 0 10px 30px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+      --shadow-glow: 0 0 24px rgba(56, 189, 248, 0.18);
+    }
+
+    html[data-theme="light"] {
+      --bg-page: #f1f5f9;
+      --grid-line: rgba(30, 64, 175, 0.045);
+      --bg-glass: rgba(255, 255, 255, 0.85);
+      --bg-glass-strong: rgba(255, 255, 255, 0.94);
+      --bg-subtle: rgba(241, 245, 249, 0.9);
+      --bg-code: #0f172a;
+      --text-primary: #0f172a;
+      --text-secondary: #334155;
+      --text-muted: #64748b;
+      --border: rgba(15, 23, 42, 0.1);
+      --border-glow: rgba(2, 132, 199, 0.45);
+      --accent-1: #0284c7;
+      --accent-2: #6366f1;
+      --accent-3: #0d9488;
+      --accent-soft: rgba(2, 132, 199, 0.09);
+      --purple-soft: rgba(99, 102, 241, 0.1);
+      --danger: #e11d48;
+      --danger-soft: rgba(225, 29, 72, 0.09);
+      --warning: #d97706;
+      --warning-soft: rgba(217, 119, 6, 0.1);
+      --success: #059669;
+      --success-soft: rgba(5, 150, 105, 0.1);
+      --shadow-card: 0 8px 24px rgba(15, 23, 42, 0.06);
+      --shadow-glow: 0 0 20px rgba(2, 132, 199, 0.14);
+    }
+
+    /* =========================================================================
+       2. 全局重置、微光网格背景与排版
+       ========================================================================= */
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--font-sans);
+      background-color: var(--bg-page);
+      background-image:
+        radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.12), transparent 36%),
+        radial-gradient(circle at 88% 22%, rgba(129, 140, 248, 0.11), transparent 38%),
+        linear-gradient(to right, var(--grid-line) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-line) 1px, transparent 1px);
+      background-size: 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+      background-attachment: fixed;
+      color: var(--text-primary);
+      line-height: 1.7;
+      font-size: 15px;
+      transition: background-color 0.25s ease, color 0.25s ease;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    code, pre { font-family: var(--font-mono); }
+    .mono { font-family: var(--font-mono); }
+    .inline-code {
+      font-family: var(--font-mono);
+      font-size: 0.86em;
+      padding: 2px 7px;
+      border-radius: 6px;
+      background: var(--accent-soft);
+      color: var(--accent-1);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      white-space: nowrap;
+    }
+
+    .grad-text {
+      background: linear-gradient(120deg, var(--accent-1), var(--accent-2), var(--accent-3));
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+
+    /* =========================================================================
+       3. 顶部进度条与吸顶毛玻璃导航
+       ========================================================================= */
+    .progress-bar-wrap {
+      position: fixed;
+      top: 0; left: 0; right: 0;
+      height: 3px;
+      z-index: 1200;
+      background: transparent;
+    }
+    .progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #38bdf8, #818cf8, #2dd4bf);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.8);
+      transition: width 0.1s linear;
+    }
+
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 1000;
+      height: var(--header-h);
+      background: var(--bg-glass-strong);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      gap: 12px;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      font-size: 15px;
+      white-space: nowrap;
+    }
+    .brand-icon {
+      width: 34px; height: 34px;
+      border-radius: 10px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(135deg, var(--accent-1), var(--accent-2));
+      color: #0b1120;
+      font-family: var(--font-mono);
+      font-weight: 900;
+      font-size: 13px;
+      box-shadow: 0 0 16px rgba(56, 189, 248, 0.45);
+    }
+
+    .nav-pills {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      scrollbar-width: none;
+      padding: 4px 0;
+    }
+    .nav-pills::-webkit-scrollbar { display: none; }
+    .pill {
+      text-decoration: none;
+      color: var(--text-secondary);
+      font-size: 12.5px;
+      font-weight: 600;
+      padding: 6px 12px;
+      border-radius: 999px;
+      border: 1px solid transparent;
+      white-space: nowrap;
+      transition: all 0.2s ease;
+    }
+    .pill:hover {
+      color: var(--text-primary);
+      background: var(--bg-subtle);
+    }
+    .pill.active {
+      color: var(--accent-1);
+      background: var(--accent-soft);
+      border-color: rgba(56, 189, 248, 0.35);
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.16);
+    }
+
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .pct-badge {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--accent-1);
+      background: var(--accent-soft);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .theme-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 7px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .theme-btn:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+    }
+
+    /* =========================================================================
+       4. 主容器、毛玻璃卡片与通用网格
+       ========================================================================= */
+    .container {
+      max-width: 1180px;
+      margin: 0 auto;
+      padding: 28px 20px 80px;
+      display: flex;
+      flex-direction: column;
+      gap: 44px;
+    }
+
+    .section {
+      scroll-margin-top: calc(var(--header-h) + 20px);
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .sec-head {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .sec-idx {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      font-weight: 800;
+      padding: 4px 10px;
+      border-radius: 8px;
+      background: linear-gradient(135deg, var(--accent-soft), var(--purple-soft));
+      border: 1px solid rgba(56, 189, 248, 0.3);
+      color: var(--accent-1);
+    }
+    .sec-head h2 {
+      font-size: clamp(20px, 2.4vw, 24px);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+    }
+
+    .glass {
+      background: var(--bg-glass);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 22px;
+      box-shadow: var(--shadow-card);
+      transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.2s ease;
+    }
+    .glass:hover {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-card), var(--shadow-glow);
+    }
+    .glass h3 {
+      font-size: 16.5px;
+      font-weight: 700;
+      margin-bottom: 10px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .glass p { color: var(--text-secondary); margin-bottom: 8px; }
+    .glass p:last-child { margin-bottom: 0; }
+
+    .hero {
+      padding: 36px 32px;
+      border-radius: var(--radius-lg);
+      position: relative;
+      overflow: hidden;
+      border-top: 2px solid var(--accent-1);
+    }
+    .hero-badges {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 16px;
+    }
+    .chip {
+      font-size: 12px;
+      font-weight: 700;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: var(--accent-soft);
+      color: var(--accent-1);
+      border: 1px solid rgba(56, 189, 248, 0.28);
+    }
+    .chip.purple {
+      background: var(--purple-soft);
+      color: var(--accent-2);
+      border-color: rgba(129, 140, 248, 0.3);
+    }
+    .chip.teal {
+      background: var(--success-soft);
+      color: var(--success);
+      border-color: rgba(16, 185, 129, 0.3);
+    }
+    .hero h1 {
+      font-size: clamp(26px, 3.8vw, 40px);
+      line-height: 1.22;
+      font-weight: 900;
+      margin-bottom: 14px;
+      letter-spacing: -0.025em;
+    }
+    .hero-sub {
+      color: var(--text-secondary);
+      max-width: 76ch;
+      font-size: 15.5px;
+    }
+    .hero-stats {
+      margin-top: 24px;
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .hstat {
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+    }
+    .hstat .num {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 800;
+      color: var(--accent-1);
+    }
+    .hstat .lbl {
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+
+    .ul-cyber { list-style: none; display: flex; flex-direction: column; gap: 8px; color: var(--text-secondary); font-size: 14px; }
+    .ul-cyber li { position: relative; padding-left: 18px; }
+    .ul-cyber li::before {
+      content: "▸";
+      position: absolute; left: 0; top: 0;
+      color: var(--accent-1); font-weight: 900;
+    }
+
+    .callout {
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      border-left: 4px solid var(--accent-1);
+      background: var(--accent-soft);
+      color: var(--text-secondary);
+      font-size: 14px;
+    }
+    .callout.warn { border-left-color: var(--warning); background: var(--warning-soft); }
+    .callout.danger { border-left-color: var(--danger); background: var(--danger-soft); }
+    .callout.success { border-left-color: var(--success); background: var(--success-soft); }
+    .callout strong { color: var(--text-primary); }
+
+    /* =========================================================================
+       5. 按钮系统
+       ========================================================================= */
+    .btn-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      padding: 8px 15px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--bg-subtle);
+      color: var(--text-primary);
+      font-size: 13px; font-weight: 700;
+      cursor: pointer;
+      transition: all 0.2s ease;
+    }
+    .btn:hover:not(:disabled) {
+      border-color: var(--border-glow);
+      box-shadow: var(--shadow-glow);
+      transform: translateY(-1px);
+    }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-primary {
+      background: linear-gradient(135deg, var(--accent-1), var(--accent-2));
+      border-color: transparent;
+      color: #0b1120;
+    }
+    .btn-emerald {
+      background: linear-gradient(135deg, #10b981, #0d9488);
+      border-color: transparent;
+      color: #0b1120;
+    }
+    .btn-danger {
+      background: var(--danger-soft);
+      border-color: rgba(244, 63, 94, 0.4);
+      color: var(--danger);
+    }
+    .btn-active {
+      background: var(--accent-soft);
+      border-color: var(--accent-1);
+      color: var(--accent-1);
+    }
+
+    /* =========================================================================
+       6. 模块 1：24 Region 生命周期模拟器
+       ========================================================================= */
+    .reg-stats {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0;
+    }
+    .rstat {
+      padding: 10px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      text-align: center;
+      font-family: var(--font-mono);
+    }
+    .rstat .k { font-size: 11px; color: var(--text-muted); }
+    .rstat .v { font-size: 20px; font-weight: 900; margin-top: 2px; }
+
+    .reg-grid {
+      display: grid;
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+      gap: 10px;
+      margin: 14px 0;
+    }
+    .reg-cell {
+      border-radius: 10px;
+      padding: 10px 6px;
+      text-align: center;
+      font-family: var(--font-mono);
+      border: 1px solid transparent;
+      transition: all 0.3s ease;
+      position: relative;
+      overflow: hidden;
+    }
+    .reg-cell .id { font-size: 10px; opacity: 0.85; }
+    .reg-cell .role { font-size: 16px; font-weight: 900; line-height: 1.2; }
+    .reg-cell .gval { font-size: 10px; opacity: 0.85; margin-top: 2px; }
+
+    .reg-free { background: var(--reg-free-bg); border-color: var(--reg-free-bd); color: var(--text-muted); }
+    .reg-eden { background: rgba(16, 185, 129, 0.22); border-color: #10b981; color: #34d399; box-shadow: 0 0 12px rgba(16, 185, 129, 0.2); }
+    .reg-surv { background: rgba(14, 165, 233, 0.22); border-color: #0ea5e9; color: #38bdf8; box-shadow: 0 0 12px rgba(14, 165, 233, 0.2); }
+    .reg-old  { background: rgba(245, 158, 11, 0.22); border-color: #f59e0b; color: #fbbf24; box-shadow: 0 0 12px rgba(245, 158, 11, 0.18); }
+    .reg-hum  { background: rgba(244, 63, 94, 0.22); border-color: #f43f5e; color: #fb7185; box-shadow: 0 0 12px rgba(244, 63, 94, 0.22); }
+
+    html[data-theme="light"] .reg-eden { color: #047857; }
+    html[data-theme="light"] .reg-surv { color: #0369a1; }
+    html[data-theme="light"] .reg-old  { color: #b45309; }
+    html[data-theme="light"] .reg-hum  { color: #be123c; }
+
+    @keyframes pulseFlash {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.09); box-shadow: 0 0 22px rgba(56, 189, 248, 0.75); }
+    }
+    .reg-flash { animation: pulseFlash 0.55s ease; }
+
+    .console-log {
+      padding: 12px 14px;
+      border-radius: 10px;
+      background: var(--bg-code);
+      border: 1px solid rgba(56, 189, 248, 0.25);
+      color: #e2e8f0;
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      line-height: 1.55;
+    }
+
+    /* =========================================================================
+       7. 表格与代码块
+       ========================================================================= */
+    .table-wrap {
+      overflow-x: auto;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--bg-glass);
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; text-align: left; }
+    th, td { padding: 12px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    thead th { background: var(--bg-subtle); font-weight: 800; white-space: nowrap; }
+    tbody tr:last-child td { border-bottom: none; }
+    tbody td { color: var(--text-secondary); }
+
+    .code-card {
+      background: var(--bg-code);
+      border: 1px solid rgba(148, 163, 184, 0.25);
+      border-radius: var(--radius-md);
+      overflow: hidden;
+    }
+    .code-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 14px;
+      background: rgba(255, 255, 255, 0.04);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: #94a3b8;
+    }
+    .copy-btn {
+      background: rgba(56, 189, 248, 0.15);
+      color: #38bdf8;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      border-radius: 6px;
+      padding: 3px 10px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .copy-btn:hover { background: rgba(56, 189, 248, 0.28); }
+    .code-card pre {
+      padding: 14px 16px;
+      color: #e2e8f0;
+      font-size: 13px;
+      overflow-x: auto;
+      line-height: 1.65;
+    }
+    .kw { color: #c084fc; }
+    .ty { color: #fbbf24; }
+    .fn { color: #38bdf8; }
+    .cm { color: #64748b; font-style: italic; }
+    .st { color: #34d399; }
+
+    /* =========================================================================
+       8. 模块 2：三色标记 SVG 步进器 & TAMS 双缓冲
+       ========================================================================= */
+    .svg-stage {
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 14px;
+    }
+    .svg-stage svg { width: 100%; max-width: 700px; height: auto; display: block; margin: 0 auto; }
+
+    .tams-track {
+      height: 56px;
+      border-radius: 12px;
+      overflow: hidden;
+      display: flex;
+      border: 1px solid var(--border-glow);
+      margin: 14px 0;
+      font-size: 12px;
+      font-weight: 800;
+    }
+    .tams-part {
+      display: flex; align-items: center; justify-content: center;
+      white-space: nowrap; overflow: hidden; padding: 0 8px;
+      transition: width 0.45s ease;
+    }
+    .tams-p1 { background: linear-gradient(90deg, rgba(56, 189, 248, 0.35), rgba(129, 140, 248, 0.35)); color: var(--text-primary); border-right: 2px dashed var(--accent-1); }
+    .tams-p2 { background: rgba(16, 185, 129, 0.3); color: var(--text-primary); border-right: 2px dashed var(--success); }
+    .tams-p3 { background: var(--reg-free-bg); color: var(--text-muted); flex: 1; }
+
+    /* =========================================================================
+       9. 模块 3：BitMap 滑块计算器
+       ========================================================================= */
+    .calc-grid {
+      display: grid;
+      grid-template-columns: 1.4fr 1fr;
+      gap: 20px;
+      align-items: center;
+      margin-top: 12px;
+    }
+    input[type="range"] {
+      width: 100%;
+      accent-color: var(--accent-1);
+      cursor: pointer;
+    }
+    .calc-metrics {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .cmetric {
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--bg-subtle);
+      border: 1px solid var(--border);
+      text-align: center;
+    }
+    .cmetric .v { font-family: var(--font-mono); font-size: 18px; font-weight: 900; color: var(--accent-1); }
+    .cmetric .k { font-size: 11.5px; color: var(--text-muted); margin-top: 2px; }
+
+    /* =========================================================================
+       10. 模块 4：5 张 3D 翻转自测闪卡
+       ========================================================================= */
+    .flash-header {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .flash-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .card-3d {
+      height: 224px;
+      perspective: 1100px;
+    }
+    .card-3d-inner {
+      position: relative;
+      width: 100%; height: 100%;
+      transition: transform 0.6s cubic-bezier(0.4, 0.2, 0.2, 1);
+      transform-style: preserve-3d;
+    }
+    .card-3d.flipped .card-3d-inner { transform: rotateY(180deg); }
+    .face {
+      position: absolute; inset: 0;
+      backface-visibility: hidden;
+      -webkit-backface-visibility: hidden;
+      border-radius: var(--radius-md);
+      padding: 18px;
+      display: flex; flex-direction: column; justify-content: space-between;
+      border: 1px solid var(--border);
+      box-shadow: var(--shadow-card);
+      cursor: pointer;
+    }
+    .face-front { background: var(--bg-glass); }
+    .face-back {
+      background: linear-gradient(145deg, #0f172a, #1e293b);
+      border-color: var(--border-glow);
+      color: #f8fafc;
+      transform: rotateY(180deg);
+    }
+    html[data-theme="light"] .face-back {
+      background: linear-gradient(145deg, #0284c7, #4f46e5);
+      color: #ffffff;
+    }
+    .face-tag { font-family: var(--font-mono); font-size: 11px; font-weight: 800; color: var(--accent-1); }
+    .face-q { font-size: 14.5px; font-weight: 700; line-height: 1.5; }
+    .face-a { font-size: 13px; line-height: 1.55; }
+    .master-btn {
+      align-self: flex-end;
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      font-weight: 700;
+      border: 1px solid rgba(52, 211, 153, 0.5);
+      background: rgba(16, 185, 129, 0.16);
+      color: #34d399;
+      cursor: pointer;
+    }
+    .master-btn.done {
+      background: #10b981;
+      color: #0b1120;
+    }
+
+    footer {
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-muted);
+      padding-top: 24px;
+      border-top: 1px solid var(--border);
+    }
+
+    /* 响应式 */
+    @media (max-width: 960px) {
+      .hero-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .flash-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .calc-grid { grid-template-columns: 1fr; }
+      .nav-pills { display: none; }
+    }
+    @media (max-width: 640px) {
+      .grid-2, .grid-3, .grid-4, .flash-grid { grid-template-columns: 1fr; }
+      .reg-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .reg-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      .calc-metrics { grid-template-columns: 1fr; }
+      .hero { padding: 24px 20px; }
+      .pct-badge { display: none; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- 动态渐变阅读进度条 -->
+  <div class="progress-bar-wrap">
+    <div id="progressBar" class="progress-bar"></div>
+  </div>
+
+  <!-- 吸顶毛玻璃导航栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon">G1</div>
+      <span>JVM &amp; G1 极客仪表盘</span>
+    </div>
+
+    <nav class="nav-pills" id="navPills">
+      <a class="pill active" href="#sec-mem">内存模型</a>
+      <a class="pill" href="#sec-region">Region 模拟</a>
+      <a class="pill" href="#sec-gc">GC 选型</a>
+      <a class="pill" href="#sec-satb">三色与 SATB</a>
+      <a class="pill" href="#sec-tams">TAMS 双缓冲</a>
+      <a class="pill" href="#sec-bitmap">BitMap 计算</a>
+      <a class="pill" href="#sec-cards">自测闪卡</a>
+    </nav>
+
+    <div class="top-actions">
+      <span class="pct-badge" id="pctBadge">0%</span>
+      <button class="theme-btn" id="themeBtn" type="button">
+        <svg id="sunSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="5"></circle>
+          <line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line>
+          <line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line>
+          <line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line>
+          <line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>
+        </svg>
+        <svg id="moonSvg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="display:none">
+          <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+        </svg>
+        <span id="themeText">浅色</span>
+      </button>
+    </div>
+  </header>
+
+  <main class="container">
+
+    <!-- Hero -->
+    <section class="glass hero">
+      <div class="hero-badges">
+        <span class="chip">100% 离线零远程依赖</span>
+        <span class="chip purple">赛博毛玻璃双主题</span>
+        <span class="chip teal">4 个交互可视化模块</span>
+      </div>
+      <h1 class="grad-text">JVM 内存模型与 G1 垃圾回收器深度复习</h1>
+      <p class="hero-sub">
+        全原生 CSS3 + 内联 SVG + 原生 JS 打造的极客学习仪表盘。涵盖栈堆边界、ZGC 分代演进、C1 概念澄清、G1 24 Region 动态模拟、定时任务 GC 选型、三色标记与 SATB 写前屏障演练、TAMS 双缓冲以及 BitMap 空间占比实时计算。
+      </p>
+      <div class="hero-stats">
+        <div class="hstat"><div class="num">~2048</div><div class="lbl">G1 默认 Region 数量</div></div>
+        <div class="hstat"><div class="num">JDK 21</div><div class="lbl">ZGC 正式支持分代</div></div>
+        <div class="hstat"><div class="num">1.56%</div><div class="lbl">8B 对齐 BitMap 占比</div></div>
+        <div class="hstat"><div class="num">5 张</div><div class="lbl">3D 翻转自测闪卡</div></div>
+      </div>
+    </section>
+
+    <!-- 1. JVM 内存模型与参数速查 -->
+    <section id="sec-mem" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">01</span>
+        <h2>JVM 内存模型与参数速查</h2>
+      </div>
+
+      <div class="grid-2">
+        <div class="glass">
+          <h3>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-1)" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="3" y1="12" x2="21" y2="12"/></svg>
+            堆（Heap）· 线程共享
+          </h3>
+          <ul class="ul-cyber">
+            <li>逻辑与物理上均与虚拟机栈完全分开，处于虚拟内存的不同区域。</li>
+            <li>存放所有<strong>对象实例</strong>与<strong>数组</strong>，是垃圾回收（GC）的主战场。</li>
+            <li>由 JVM 统一向操作系统申请并自行管理的内存闭包（<span class="inline-code">-Xms / -Xmx</span>）。</li>
+          </ul>
+        </div>
+
+        <div class="glass">
+          <h3>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-3)" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+            虚拟机栈（Stack）· 线程私有
+          </h3>
+          <ul class="ul-cyber">
+            <li>伴随线程创建直接向 OS 申请的<strong>本地内存（Native Memory / Off-Heap）</strong>。</li>
+            <li>每个方法执行时创建<strong>栈帧（Stack Frame）</strong>：局部变量表、操作数栈、动态连接、方法出口。</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="callout warn">
+        <strong>可以单独设置栈的总大小和每个栈的大小吗？</strong><br/>
+        • <strong>每个栈大小：可以。</strong> 用 <span class="inline-code">-Xss1m</span>（或 <span class="inline-code">-XX:ThreadStackSize</span>）指定单个线程栈上限；代码里 <span class="inline-code">new Thread</span> 构造参数 <span class="inline-code">stackSize</span> 也可微调。<br/>
+        • <strong>栈总大小：不能直接设置。</strong> 总占用 = <strong>线程数量 × (-Xss)</strong>；超出操作系统上限时抛出 <span class="inline-code">OutOfMemoryError: unable to create new native thread</span>。
+      </div>
+
+      <div class="grid-3">
+        <div class="glass">
+          <h3>ZGC 分代演进</h3>
+          <p><strong>JDK 11~20：</strong>不分代。</p>
+          <p><strong>JDK 21+：</strong>正式支持分代 ZGC（<span class="inline-code">-XX:+UseZGC -XX:+ZGenerational</span>），解决大对象分配导致的短时停顿（<strong>Allocation Stall</strong>）。</p>
+        </div>
+        <div class="glass">
+          <h3>C1 概念澄清</h3>
+          <p><strong>C1 不是垃圾回收器！</strong>没有分代概念。</p>
+          <p>它是 <strong>JIT 即时编译器中的 Client Compiler</strong>，负责把热点字节码快速编译成低度优化的本地机器码。</p>
+        </div>
+        <div class="glass">
+          <h3>G1 逻辑分代</h3>
+          <p><strong>有分代。</strong></p>
+          <p>虽然物理上把堆切成独立 Region，但在逻辑上严格区分了 <strong>E (Eden) / S (Survivor) / O (Old) / H (Humongous)</strong>。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. G1 内存模型 & 交互式 24 Region 模拟器 -->
+    <section id="sec-region" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">02</span>
+        <h2>G1 内存模型 &amp; 交互式 Region 生命周期模拟器</h2>
+      </div>
+
+      <div class="glass">
+        <h3>4 × 6 Region 动态堆模拟（1~32MB 独立区域 · 物理不连续 · 逻辑分代）</h3>
+
+        <div class="reg-stats">
+          <div class="rstat"><div class="k">Eden (E)</div><div class="v" id="cntEden" style="color:var(--reg-eden)">0</div></div>
+          <div class="rstat"><div class="k">Survivor (S)</div><div class="v" id="cntSurv" style="color:var(--reg-surv)">0</div></div>
+          <div class="rstat"><div class="k">Old (O)</div><div class="v" id="cntOld" style="color:var(--reg-old)">0</div></div>
+          <div class="rstat"><div class="k">Humongous (H)</div><div class="v" id="cntHum" style="color:var(--reg-hum)">0</div></div>
+          <div class="rstat"><div class="k">Free (F)</div><div class="v" id="cntFree" style="color:var(--text-muted)">0</div></div>
+        </div>
+
+        <div id="regGrid" class="reg-grid"></div>
+
+        <div class="btn-row" style="margin: 14px 0;">
+          <button id="btnAllocEden" class="btn btn-emerald" type="button">1. 初始分配 Eden</button>
+          <button id="btnYoungGC" class="btn btn-primary" type="button">2. 触发 Young GC</button>
+          <button id="btnRoleShift" class="btn" type="button">3. 动态角色切换 (E→O / H)</button>
+          <button id="btnMixedGC" class="btn btn-danger" type="button">4. Mixed GC (优先回收 CSet)</button>
+          <button id="btnRegReset" class="btn" type="button">重置</button>
+        </div>
+
+        <div id="regConsole" class="console-log">[Ready] 24 个独立 Region 初始化完成。点击上方按钮观察物理不连续与角色动态切换。</div>
+      </div>
+    </section>
+
+    <!-- 3. GC 选型决策指南 -->
+    <section id="sec-gc" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">03</span>
+        <h2>GC 选型决策指南 &amp; G1 vs ZGC 对比</h2>
+      </div>
+
+      <div class="callout danger">
+        <strong>为什么定时任务服务最不适合 CMS？</strong><br/>
+        1. 定时任务看重<strong>吞吐量</strong>，而 CMS 并发阶段会与计算任务抢 CPU。<br/>
+        2. CMS 采用“标记-清除”算法产生<strong>内存碎片</strong>，极易触发单线程 <strong>Serial Old Full GC</strong> 导致服务卡死。<br/>
+        3. CMS 在 JDK 9 被标记废弃（Deprecated），<strong>JDK 14 已被正式移除</strong>。
+      </div>
+
+      <div class="grid-2">
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>场景特点</th><th>推荐参数</th><th>核心理由</th></tr></thead>
+            <tbody>
+              <tr><td><strong>纯定时任务 / JDK 8</strong></td><td><span class="inline-code">-XX:+UseParallelGC</span></td><td>吞吐量最大，CPU 利用率最高，无内存碎片。</td></tr>
+              <tr><td><strong>大内存 (8G+) / 混合服务</strong></td><td><span class="inline-code">-XX:+UseG1GC</span></td><td>防 Full GC 能力强，可调大 <span class="inline-code">MaxGCPauseMillis</span>（如 500ms）偏向吞吐。</td></tr>
+              <tr><td><strong>任何场景</strong></td><td><strong style="color:var(--danger)">❌ 别选 CMS</strong></td><td>已移除，抢 CPU 且有碎片风险。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>对比维度</th><th>G1 回收器</th><th>ZGC 回收器</th></tr></thead>
+            <tbody>
+              <tr><td><strong>停顿时间</strong></td><td>几十~几百 ms（可控目标）</td><td><strong>亚毫秒级</strong>（&lt;1ms）</td></tr>
+              <tr><td><strong>核心技术</strong></td><td>SATB、RSet</td><td><strong>染色指针、读屏障</strong></td></tr>
+              <tr><td><strong>分代支持</strong></td><td>始终逻辑分代</td><td>JDK 21+ 支持分代</td></tr>
+              <tr><td><strong>适用内存</strong></td><td>4GB ~ 64GB</td><td>几 GB ~ 数 TB</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. 三色标记与 SATB 交互式步进演示器 -->
+    <section id="sec-satb" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">04</span>
+        <h2>三色标记与 SATB 写前屏障交互式演示</h2>
+      </div>
+
+      <div class="glass">
+        <div class="flash-header" style="margin-bottom:12px;">
+          <h3 style="margin:0;">SVG 步进动画：漏标危机 (<span class="inline-code">A.c = B.c; B.c = null;</span>)</h3>
+          <div class="btn-row">
+            <button id="toggleSatbOn" class="btn btn-active" type="button">开启 SATB (G1 策略)</button>
+            <button id="toggleSatbOff" class="btn" type="button">关闭 SATB (模拟漏标)</button>
+          </div>
+        </div>
+
+        <div class="svg-stage">
+          <svg viewBox="0 0 680 230" aria-label="三色标记与 SATB 演示">
+            <defs>
+              <marker id="mGray" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#64748b"/></marker>
+              <marker id="mCyan" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#38bdf8"/></marker>
+              <marker id="mRed" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="#f43f5e"/></marker>
+            </defs>
+
+            <!-- Edges -->
+            <line x1="154" y1="86" x2="294" y2="86" stroke="#64748b" stroke-width="3" marker-end="url(#mGray)"/>
+            <line id="sEdgeBC" x1="366" y1="86" x2="504" y2="86" stroke="#64748b" stroke-width="3" marker-end="url(#mGray)" style="transition:all .35s"/>
+            <path id="sEdgeAC" d="M 122 120 Q 332 210 536 120" fill="none" stroke="#38bdf8" stroke-width="3" stroke-dasharray="7 5" marker-end="url(#mCyan)" opacity="0" style="transition:all .35s"/>
+
+            <text id="sLblBC" x="435" y="70" text-anchor="middle" font-size="13" fill="#94a3b8" font-family="monospace">B.c</text>
+            <text id="sLblAC" x="330" y="192" text-anchor="middle" font-size="13" fill="#38bdf8" font-family="monospace" opacity="0">A.c = B.c (黑连白)</text>
+
+            <!-- Node A -->
+            <circle cx="120" cy="86" r="34" fill="#020617" stroke="#38bdf8" stroke-width="3"/>
+            <text x="120" y="92" text-anchor="middle" font-size="18" font-weight="800" fill="#f8fafc">A</text>
+            <text x="120" y="140" text-anchor="middle" font-size="12" fill="#94a3b8">黑色 · 已扫完</text>
+
+            <!-- Node B -->
+            <circle cx="330" cy="86" r="34" fill="#64748b" stroke="#cbd5e1" stroke-width="3"/>
+            <text x="330" y="92" text-anchor="middle" font-size="18" font-weight="800" fill="#f8fafc">B</text>
+            <text x="330" y="140" text-anchor="middle" font-size="12" fill="#94a3b8">灰色 · 扫描中</text>
+
+            <!-- Node C -->
+            <circle id="sNodeC" cx="540" cy="86" r="34" fill="#f8fafc" stroke="#94a3b8" stroke-width="3" style="transition:all .35s"/>
+            <text id="sTextC" x="540" y="92" text-anchor="middle" font-size="18" font-weight="800" fill="#0f172a">C</text>
+            <text id="sLblC" x="540" y="140" text-anchor="middle" font-size="12" fill="#94a3b8">白色 · 未访问</text>
+
+            <!-- Pre-Write Barrier / SATB Buffer -->
+            <g id="sSatbBox" opacity="0" style="transition:opacity .35s">
+              <rect x="448" y="166" width="184" height="44" rx="10" fill="rgba(56,189,248,0.16)" stroke="#38bdf8" stroke-width="2"/>
+              <text x="540" y="185" text-anchor="middle" font-size="11.5" font-weight="700" fill="#38bdf8" font-family="monospace">Pre-Write Barrier 拦截</text>
+              <text x="540" y="201" text-anchor="middle" font-size="11" fill="#e2e8f0" font-family="monospace">SATB Buffer: [C] → 染灰</text>
+            </g>
+          </svg>
+        </div>
+
+        <div class="btn-row" style="margin: 14px 0;">
+          <button id="satbPrev" class="btn" type="button">← 上一步</button>
+          <button id="satbNext" class="btn btn-primary" type="button">下一步 →</button>
+          <button id="satbAuto" class="btn btn-emerald" type="button">▶ 自动播放</button>
+          <span id="satbStepTxt" class="mono" style="margin-left:auto;font-size:12px;color:var(--text-muted);">Step 1 / 4</span>
+        </div>
+
+        <div id="satbConsole" class="console-log">步骤 1：初始状态，黑色 A → 灰色 B → 白色 C。</div>
+      </div>
+
+      <div class="grid-2">
+        <div class="callout success">
+          <strong>关键易混点澄清（马拉松比喻）：</strong><br/>
+          • <strong>创建快照（Initial Mark STW）：</strong>开跑前裁判给所有选手拍一张<strong>集体大合照</strong>（TAMS 指针打桩）。<br/>
+          • <strong>放入 SATB 队列（并发标记期）：</strong>选手 C 想偷偷翻墙退场（<span class="inline-code">B.c = null</span>），保安（写前屏障）一把拦住塞进留守观察室，<strong>维护和兑现</strong>大合照的承诺。
+        </div>
+        <div class="code-card">
+          <div class="code-head">
+            <span>pre_write_barrier.c</span>
+            <button id="copyCodeBtn" class="copy-btn" type="button">一键复制</button>
+          </div>
+<pre><code id="barrierCode"><span class="ty">void</span> <span class="fn">pre_write_barrier</span>(oop* field) {
+    oop old_value = *field; <span class="cm">// 获取即将断开的旧引用 C</span>
+    <span class="kw">if</span> (GC_Phase == ConcurrentMarking) {
+        <span class="kw">if</span> (old_value != <span class="st">null</span> &amp;&amp; !is_marked(old_value)) {
+            <span class="fn">enqueue_satb_buffer</span>(old_value); <span class="cm">// 放入 SATB 队列</span>
+        }
+    }
+}</code></pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. TAMS 指针与双缓冲 BitMap -->
+    <section id="sec-tams" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">05</span>
+        <h2>TAMS 指针与双缓冲 BitMap 图示</h2>
+      </div>
+
+      <div class="glass">
+        <h3>八字核心总结：指针打桩，位图打卡</h3>
+        <div class="tams-track">
+          <div id="tP1" class="tams-part tams-p1" style="width:50%;">快照区 (NextTAMS 下 · 查位图)</div>
+          <div id="tP2" class="tams-part tams-p2" style="width:0%;">新对象 (隐式存活)</div>
+          <div class="tams-part tams-p3">Free 空闲区</div>
+        </div>
+        <div class="btn-row" style="margin-bottom:12px;">
+          <button class="btn btn-active t-btn" data-t="0" type="button">1. Initial Mark 打桩</button>
+          <button class="btn t-btn" data-t="1" type="button">2. Concurrent Mark 打卡</button>
+          <button class="btn t-btn" data-t="2" type="button">3. Cleanup 双缓冲切换</button>
+        </div>
+        <div id="tConsole" class="console-log">Initial Mark (STW)：复制 top 指针到 NextTAMS，微秒级划定快照边界，线之上默认全部存活。</div>
+      </div>
+    </section>
+
+    <!-- 6. BitMap 体积计算器 -->
+    <section id="sec-bitmap" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">06</span>
+        <h2>BitMap 体积计算器 &amp; RSet 膨胀警示</h2>
+      </div>
+
+      <div class="glass">
+        <div class="calc-grid">
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:13.5px;font-weight:700;margin-bottom:8px;">
+              <span>堆内存大小 (-Xmx)</span>
+              <span id="bmHeapTxt" class="mono" style="color:var(--accent-1)">16 GB</span>
+            </div>
+            <input id="bmSlider" type="range" min="1" max="128" value="16" step="1" />
+            <div class="btn-row" style="margin-top:14px;">
+              <button id="bmAlign8" class="btn btn-active" type="button">8 字节对齐 (默认)</button>
+              <button id="bmAlign16" class="btn" type="button">16 字节对齐</button>
+            </div>
+          </div>
+
+          <div class="callout warn" style="margin:0;">
+            <strong>真正会膨胀的是 RSet（记忆集）！</strong><br/>
+            海量小对象复杂跨代引用下，RSet 内部 Hash 表极端可吃掉堆内存的 <strong>10% ~ 20%</strong>，而不是 BitMap！
+          </div>
+        </div>
+
+        <div class="calc-metrics">
+          <div class="cmetric"><div class="v" id="bmMaxObj">21.47 亿</div><div class="k">可能的对象起点上限</div></div>
+          <div class="cmetric"><div class="v" id="bmSize">256.0 MB</div><div class="k">BitMap 固定占用体积</div></div>
+          <div class="cmetric"><div class="v" id="bmRatio">1.56% (1/64)</div><div class="k">占堆内存固定比例</div></div>
+        </div>
+
+        <div class="console-log" style="margin-top:14px;">
+          位运算极速寻址：数组下标 = <span style="color:#38bdf8">Addr &gt;&gt; 9</span> (除以 512) &nbsp;|&nbsp; 具体 bit 位 = <span style="color:#38bdf8">(Addr &gt;&gt; 3) &amp; 63</span> (纳秒级硬件指令)
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. 5 张 3D 翻转自测闪卡 -->
+    <section id="sec-cards" class="section">
+      <div class="sec-head">
+        <span class="sec-idx">07</span>
+        <h2>3D 翻转自测闪卡（点击翻转）</h2>
+      </div>
+
+      <div class="flash-header">
+        <div class="chip teal" id="masterCounter">已掌握：0 / 5</div>
+        <div class="btn-row">
+          <button id="flipAllBtn" class="btn btn-primary" type="button">全部翻转看答案</button>
+          <button id="resetCardsBtn" class="btn" type="button">重置进度</button>
+        </div>
+      </div>
+
+      <div class="flash-grid" id="flashGrid"></div>
+    </section>
+
+    <footer>
+      JVM 内存模型与 G1 垃圾回收器交互式复习指南 Pro · 纯原生零外部依赖离线版
+    </footer>
+  </main>
+
+  <script>
+    (function () {
+      'use strict';
+
+      /* 1. 主题切换 + localStorage */
+      var html = document.documentElement;
+      var themeBtn = document.getElementById('themeBtn');
+      var sunSvg = document.getElementById('sunSvg');
+      var moonSvg = document.getElementById('moonSvg');
+      var themeText = document.getElementById('themeText');
+
+      function setTheme(t) {
+        html.setAttribute('data-theme', t);
+        var dark = t === 'dark';
+        sunSvg.style.display = dark ? 'block' : 'none';
+        moonSvg.style.display = dark ? 'none' : 'block';
+        themeText.textContent = dark ? '浅色' : '深色';
+      }
+      var initTheme = 'dark';
+      try { initTheme = localStorage.getItem('jvm-pro-theme') || 'dark'; } catch (e) {}
+      setTheme(initTheme);
+      themeBtn.addEventListener('click', function () {
+        var next = html.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+        setTheme(next);
+        try { localStorage.setItem('jvm-pro-theme', next); } catch (e) {}
+      });
+
+      /* 2. 阅读进度条 + 胶囊高亮 */
+      var progressBar = document.getElementById('progressBar');
+      var pctBadge = document.getElementById('pctBadge');
+      var pills = document.querySelectorAll('.pill');
+      var secs = document.querySelectorAll('main section[id]');
+
+      function onScroll() {
+        var top = window.scrollY;
+        var h = document.documentElement.scrollHeight - window.innerHeight;
+        var pct = h > 0 ? Math.min(100, Math.round((top / h) * 100)) : 0;
+        progressBar.style.width = pct + '%';
+        pctBadge.textContent = pct + '%';
+        var curId = 'sec-mem';
+        secs.forEach(function (s) { if (top >= s.offsetTop - 160) curId = s.id; });
+        pills.forEach(function (p) { p.classList.toggle('active', p.getAttribute('href') === '#' + curId); });
+      }
+      window.addEventListener('scroll', onScroll, { passive: true });
+      onScroll();
+
+      /* 3. 24 Region 生命周期模拟器 */
+      var regGrid = document.getElementById('regGrid');
+      var regConsole = document.getElementById('regConsole');
+      var baseRoles = [
+        'eden','free','old','eden','surv','free',
+        'old','eden','free','hum','hum','free',
+        'eden','old','free','eden','surv','free',
+        'old','free','eden','free','old','free'
+      ];
+      var regs = [];
+
+      function initRegs() {
+        regs = baseRoles.map(function (r) {
+          return {
+            role: r,
+            garbage: r === 'old' ? 50 + Math.floor(Math.random() * 45) : (r === 'eden' ? 75 + Math.floor(Math.random() * 20) : 0)
+          };
+        });
+        drawRegs([]);
+      }
+
+      function drawRegs(flashList) {
+        regGrid.innerHTML = '';
+        var cnt = { eden: 0, surv: 0, old: 0, hum: 0, free: 0 };
+        var lblMap = { eden: 'E', surv: 'S', old: 'O', hum: 'H', free: 'F' };
+        regs.forEach(function (item, idx) {
+          cnt[item.role]++;
+          var d = document.createElement('div');
+          d.className = 'reg-cell reg-' + item.role + (flashList.indexOf(idx) > -1 ? ' reg-flash' : '');
+          d.innerHTML = '<div class="id">#' + idx + '</div><div class="role">' + lblMap[item.role] + '</div><div class="gval">' + (item.role === 'free' ? '空闲' : '垃圾 ' + item.garbage + '%') + '</div>';
+          regGrid.appendChild(d);
+        });
+        document.getElementById('cntEden').textContent = cnt.eden;
+        document.getElementById('cntSurv').textContent = cnt.surv;
+        document.getElementById('cntOld').textContent = cnt.old;
+        document.getElementById('cntHum').textContent = cnt.hum;
+        document.getElementById('cntFree').textContent = cnt.free;
+      }
+      initRegs();
+
+      document.getElementById('btnAllocEden').addEventListener('click', function () {
+        var changed = [];
+        for (var i = 0; i < regs.length && changed.length < 3; i++) {
+          if (regs[i].role === 'free') { regs[i] = { role: 'eden', garbage: 80 + Math.floor(Math.random() * 15) }; changed.push(i); }
+        }
+        drawRegs(changed);
+        regConsole.textContent = changed.length ? '[Alloc] 已将空闲 Region ' + changed.map(function (x) { return '#' + x; }).join(', ') + ' 划拨为 Eden。' : '[Alloc] 当前没有空闲 Region，请先触发 GC！';
+      });
+
+      document.getElementById('btnYoungGC').addEventListener('click', function () {
+        var changed = [];
+        regs.forEach(function (r, i) {
+          if (r.role === 'eden') {
+            r.role = Math.random() > 0.72 ? 'surv' : 'free';
+            r.garbage = r.role === 'free' ? 0 : 25;
+            changed.push(i);
+          }
+        });
+        drawRegs(changed);
+        regConsole.textContent = '[Young GC] 存活对象复制到 Survivor，其余 ' + changed.length + ' 个 Eden Region 擦除并回归 Free。';
+      });
+
+      document.getElementById('btnRoleShift').addEventListener('click', function () {
+        var changed = [];
+        for (var i = 0; i < regs.length; i++) {
+          if (regs[i].role === 'free') {
+            regs[i] = { role: changed.length === 0 ? 'old' : 'hum', garbage: changed.length === 0 ? 78 : 65 };
+            changed.push(i);
+            if (changed.length >= 2) break;
+          }
+        }
+        drawRegs(changed);
+        regConsole.textContent = changed.length ? '[Role Shift] Region ' + changed.map(function (x) { return '#' + x; }).join(', ') + ' 已动态切换角色为 Old / Humongous！' : '[Role Shift] 无可用 Free Region。';
+      });
+
+      document.getElementById('btnMixedGC').addEventListener('click', function () {
+        var changed = [];
+        regs.forEach(function (r, i) {
+          if (r.role === 'eden' || (r.role === 'old' && r.garbage >= 70) || (r.role === 'hum' && r.garbage >= 60)) {
+            regs[i] = { role: 'free', garbage: 0 };
+            changed.push(i);
+          }
+        });
+        drawRegs(changed);
+        regConsole.textContent = '[Mixed GC] 按垃圾最多优先 (Garbage-First) 组成 CSet，已回收 ' + changed.length + ' 个高收益 Region！';
+      });
+
+      document.getElementById('btnRegReset').addEventListener('click', function () {
+        initRegs();
+        regConsole.textContent = '[Reset] 已重置 24 个 Region 堆布局。';
+      });
+
+      /* 4. 三色标记与 SATB 步进器 */
+      var satbOn = true, satbStep = 0, autoTimer = null;
+      var sEdgeBC = document.getElementById('sEdgeBC'), sEdgeAC = document.getElementById('sEdgeAC');
+      var sLblBC = document.getElementById('sLblBC'), sLblAC = document.getElementById('sLblAC');
+      var sNodeC = document.getElementById('sNodeC'), sTextC = document.getElementById('sTextC'), sLblC = document.getElementById('sLblC');
+      var sSatbBox = document.getElementById('sSatbBox'), satbConsole = document.getElementById('satbConsole'), satbStepTxt = document.getElementById('satbStepTxt');
+
+      function renderSatb() {
+        satbStepTxt.textContent = 'Step ' + (satbStep + 1) + ' / 4';
+        if (satbStep === 0) {
+          sEdgeBC.setAttribute('opacity', '1'); sEdgeBC.setAttribute('stroke', '#64748b'); sLblBC.textContent = 'B.c';
+          sEdgeAC.setAttribute('opacity', '0'); sLblAC.setAttribute('opacity', '0');
+          sSatbBox.setAttribute('opacity', '0');
+          sNodeC.setAttribute('fill', '#f8fafc'); sNodeC.setAttribute('stroke', '#94a3b8'); sTextC.setAttribute('fill', '#0f172a'); sLblC.textContent = '白色 · 未访问';
+          satbConsole.textContent = '步骤 1：初始状态，黑色 A → 灰色 B → 白色 C。';
+        } else if (satbStep === 1) {
+          sEdgeBC.setAttribute('opacity', '1'); sEdgeBC.setAttribute('stroke', '#64748b'); sLblBC.textContent = 'B.c';
+          sEdgeAC.setAttribute('opacity', '1'); sLblAC.setAttribute('opacity', '1');
+          sSatbBox.setAttribute('opacity', '0');
+          sNodeC.setAttribute('fill', '#f8fafc'); sNodeC.setAttribute('stroke', '#94a3b8'); sTextC.setAttribute('fill', '#0f172a'); sLblC.textContent = '白色 · 未访问';
+          satbConsole.textContent = '步骤 2：用户线程执行 A.c = B.c; —— 满足漏标条件二（黑连白）。';
+        } else if (satbStep === 2) {
+          sEdgeBC.setAttribute('opacity', '0.18'); sEdgeBC.setAttribute('stroke', '#f43f5e'); sLblBC.textContent = 'B.c = null';
+          sEdgeAC.setAttribute('opacity', '1'); sLblAC.setAttribute('opacity', '1');
+          if (satbOn) {
+            sSatbBox.setAttribute('opacity', '1');
+            sNodeC.setAttribute('fill', '#64748b'); sNodeC.setAttribute('stroke', '#38bdf8'); sTextC.setAttribute('fill', '#f8fafc'); sLblC.textContent = '灰色 · SATB 抢救';
+            satbConsole.textContent = '步骤 3 [SATB 开启]：写前屏障在 B.c = null 前拦截旧引用 C，放入 SATB Buffer 并染灰，成功破坏条件一！';
+          } else {
+            sSatbBox.setAttribute('opacity', '0');
+            sNodeC.setAttribute('fill', '#f43f5e'); sNodeC.setAttribute('stroke', '#fda4af'); sTextC.setAttribute('fill', '#ffffff'); sLblC.textContent = '⚠ 危险：即将漏标';
+            satbConsole.textContent = '步骤 3 [SATB 关闭]：B.c 断开且 A 已黑不会重扫，白色 C 彻底失联！';
+          }
+        } else {
+          sEdgeBC.setAttribute('opacity', '0.15'); sEdgeAC.setAttribute('opacity', '1'); sLblAC.setAttribute('opacity', '1');
+          if (satbOn) {
+            sSatbBox.setAttribute('opacity', '1');
+            sNodeC.setAttribute('fill', '#020617'); sNodeC.setAttribute('stroke', '#34d399'); sTextC.setAttribute('fill', '#34d399'); sLblC.textContent = '黑色 · 安全存活';
+            satbConsole.textContent = '步骤 4 [SATB 开启]：GC 消费 SATB Buffer 将 C 标记完成，C 安全存活！';
+          } else {
+            sSatbBox.setAttribute('opacity', '0');
+            sNodeC.setAttribute('fill', '#7f1d1d'); sNodeC.setAttribute('stroke', '#f43f5e'); sTextC.setAttribute('fill', '#ffffff'); sLblC.textContent = '✖ 被误回收 (崩溃)';
+            satbConsole.textContent = '步骤 4 [SATB 关闭]：C 保持白色被当成垃圾误回收，系统发生空指针或数据错乱！';
+          }
+        }
+      }
+
+      document.getElementById('toggleSatbOn').addEventListener('click', function () {
+        satbOn = true; this.classList.add('btn-active'); document.getElementById('toggleSatbOff').classList.remove('btn-active'); renderSatb();
+      });
+      document.getElementById('toggleSatbOff').addEventListener('click', function () {
+        satbOn = false; this.classList.add('btn-active'); document.getElementById('toggleSatbOn').classList.remove('btn-active'); renderSatb();
+      });
+      document.getElementById('satbPrev').addEventListener('click', function () { if (satbStep > 0) { satbStep--; renderSatb(); } });
+      document.getElementById('satbNext').addEventListener('click', function () { if (satbStep < 3) { satbStep++; renderSatb(); } });
+      document.getElementById('satbAuto').addEventListener('click', function () {
+        var self = this;
+        if (autoTimer) { clearInterval(autoTimer); autoTimer = null; self.textContent = '▶ 自动播放'; return; }
+        self.textContent = '⏸ 停止播放';
+        autoTimer = setInterval(function () { satbStep = (satbStep + 1) % 4; renderSatb(); }, 1600);
+      });
+      renderSatb();
+
+      /* 复制代码（兼容 iFrame） */
+      document.getElementById('copyCodeBtn').addEventListener('click', function () {
+        var txt = document.getElementById('barrierCode').innerText;
+        var ta = document.createElement('textarea');
+        ta.value = txt; document.body.appendChild(ta); ta.select();
+        try { document.execCommand('copy'); this.textContent = '已复制 ✓'; } catch (e) {}
+        document.body.removeChild(ta);
+        var b = this; setTimeout(function () { b.textContent = '一键复制'; }, 1500);
+      });
+
+      /* 5. TAMS 双缓冲切换 */
+      var tBtns = document.querySelectorAll('.t-btn'), tP1 = document.getElementById('tP1'), tP2 = document.getElementById('tP2'), tConsole = document.getElementById('tConsole');
+      tBtns.forEach(function (b) {
+        b.addEventListener('click', function () {
+          tBtns.forEach(function (x) { x.classList.remove('btn-active'); }); b.classList.add('btn-active');
+          var t = b.getAttribute('data-t');
+          if (t === '0') { tP1.style.width = '50%'; tP1.textContent = '快照区 (NextTAMS 下 · 查位图)'; tP2.style.width = '0%'; tConsole.textContent = 'Initial Mark (STW)：复制 top 指针到 NextTAMS，微秒级划定快照边界，线之上默认全部存活。'; }
+          else if (t === '1') { tP1.style.width = '50%'; tP1.textContent = '快照区 (NextBitMap 打卡)'; tP2.style.width = '30%'; tConsole.textContent = 'Concurrent Mark：NextTAMS 之上的新对象隐式标黑存活；旧对象由 GC 与 SATB 在 NextBitMap 打 1。'; }
+          else { tP1.style.width = '80%'; tP1.textContent = 'PrevTAMS / PrevBitMap (只读历史成绩单)'; tP2.style.width = '0%'; tConsole.textContent = 'Cleanup 双缓冲切换：PrevTAMS = NextTAMS; PrevBitMap = NextBitMap; clear(NextBitMap);'; }
+        });
+      });
+
+      /* 6. BitMap 体积计算器 */
+      var bmSlider = document.getElementById('bmSlider'), bmAlign = 8;
+      function updateBm() {
+        var gb = parseInt(bmSlider.value, 10);
+        document.getElementById('bmHeapTxt').textContent = gb + ' GB';
+        var div = bmAlign * 8;
+        var mb = (gb * 1024) / div;
+        var maxObjBillion = (gb * 1.073741824) / bmAlign;
+        document.getElementById('bmMaxObj').textContent = maxObjBillion.toFixed(2) + ' 亿';
+        document.getElementById('bmSize').textContent = mb >= 1024 ? (mb / 1024).toFixed(2) + ' GB' : mb.toFixed(1) + ' MB';
+        document.getElementById('bmRatio').textContent = ((1 / div) * 100).toFixed(2) + '% (1/' + div + ')';
+      }
+      bmSlider.addEventListener('input', updateBm);
+      document.getElementById('bmAlign8').addEventListener('click', function () { bmAlign = 8; this.classList.add('btn-active'); document.getElementById('bmAlign16').classList.remove('btn-active'); updateBm(); });
+      document.getElementById('bmAlign16').addEventListener('click', function () { bmAlign = 16; this.classList.add('btn-active'); document.getElementById('bmAlign8').classList.remove('btn-active'); updateBm(); });
+      updateBm();
+
+      /* 7. 5 张 3D 翻转闪卡 */
+      var cardsData = [
+        { tag: 'CARD 01 · 栈内存', q: 'JVM 可以直接设置“所有线程栈的总大小”吗？', a: '不能。只能用 -Xss 设置单个线程栈大小。总大小 = 线程数 × (-Xss)，超限会抛出 unable to create new native thread。' },
+        { tag: 'CARD 02 · ZGC / C1', q: 'ZGC 和 C1 分别有没有“分代”概念？', a: 'ZGC 在 JDK 21+ 支持分代；C1 是 JIT Client Compiler，不是垃圾回收器，真正分代对比的是 G1。' },
+        { tag: 'CARD 03 · 定时任务', q: '纯定时任务（JDK 8）和大内存混合服务分别选什么 GC？', a: '纯定时任务选 Parallel GC（追求极致吞吐）；大内存混合服务选 G1 GC；任何场景都别选 CMS。' },
+        { tag: 'CARD 04 · SATB', q: 'SATB 写前屏障破坏了三色标记“漏标”的哪个条件？', a: '破坏条件一（灰断白）。在 B.c = null 前拦截旧引用 C 并丢进 SATB Buffer 强行染灰。' },
+        { tag: 'CARD 05 · BitMap vs RSet', q: '海量小对象会让 G1 的 BitMap 膨胀吗？真正会膨胀的是什么？', a: 'BitMap 不会膨胀（8B 对齐固定占堆的 1.56%）。真正会膨胀的是 RSet（记忆集），极端可达 10%~20%。' }
+      ];
+      var flashGrid = document.getElementById('flashGrid');
+      var mastered = [false, false, false, false, false];
+      var masterCounter = document.getElementById('masterCounter');
+
+      function updateMasterCount() {
+        var c = mastered.filter(Boolean).length;
+        masterCounter.textContent = '已掌握：' + c + ' / 5';
+      }
+
+      cardsData.forEach(function (item, idx) {
+        var wrap = document.createElement('div');
+        wrap.className = 'card-3d';
+        wrap.innerHTML =
+          '<div class="card-3d-inner">' +
+            '<div class="face face-front">' +
+              '<span class="face-tag">' + item.tag + '</span>' +
+              '<div class="face-q">' + item.q + '</div>' +
+              '<span style="font-size:12px;color:var(--text-muted)">点击翻转看答案 →</span>' +
+            '</div>' +
+            '<div class="face face-back">' +
+              '<div class="face-tag" style="color:#38bdf8">参考答案</div>' +
+              '<div class="face-a">' + item.a + '</div>' +
+              '<button type="button" class="master-btn" data-i="' + idx + '">✓ 我已掌握</button>' +
+            '</div>' +
+          '</div>';
+        wrap.addEventListener('click', function (e) {
+          if (e.target.classList.contains('master-btn')) return;
+          wrap.classList.toggle('flipped');
+        });
+        wrap.querySelector('.master-btn').addEventListener('click', function (e) {
+          e.stopPropagation();
+          mastered[idx] = !mastered[idx];
+          this.classList.toggle('done', mastered[idx]);
+          this.textContent = mastered[idx] ? '★ 已掌握' : '✓ 我已掌握';
+          updateMasterCount();
+        });
+        flashGrid.appendChild(wrap);
+      });
+
+      var allFlipped = false;
+      document.getElementById('flipAllBtn').addEventListener('click', function () {
+        allFlipped = !allFlipped;
+        document.querySelectorAll('.card-3d').forEach(function (c) { c.classList.toggle('flipped', allFlipped); });
+        this.textContent = allFlipped ? '全部翻回正面' : '全部翻转看答案';
+      });
+      document.getElementById('resetCardsBtn').addEventListener('click', function () {
+        allFlipped = false; mastered = [false, false, false, false, false];
+        document.querySelectorAll('.card-3d').forEach(function (c) { c.classList.remove('flipped'); });
+        document.querySelectorAll('.master-btn').forEach(function (b) { b.classList.remove('done'); b.textContent = '✓ 我已掌握'; });
+        document.getElementById('flipAllBtn').textContent = '全部翻转看答案';
+        updateMasterCount();
+      });
+    })();
+  </script>
+</body>
+</html>
